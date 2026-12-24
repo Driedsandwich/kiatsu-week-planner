@@ -59,8 +59,23 @@ const TOOLS = [
   }
 ];
 
+// 名の書き間違いを黙って通さない（省略時の値で答えると、頼んだ事と違う答えになる）
+function checkArgs(tool, args) {
+  const { properties = {}, required = [] } = tool.inputSchema;
+  const unknown = Object.keys(args).filter((key) => !Object.hasOwn(properties, key));
+  const missing = required.filter((key) => args[key] === undefined);
+  if (!unknown.length && !missing.length) return;
+  throw new Error([
+    unknown.length ? `知らない項目です: ${unknown.join(', ')}。` : '',
+    missing.length ? `足りない項目です: ${missing.join(', ')}。` : '',
+    `${tool.name} で使える項目: ${Object.keys(properties).join(', ')}`,
+  ].filter(Boolean).join(''));
+}
+
 function callTool(name, a) {
   a = a || {};
+  const tool = TOOLS.find((t) => t.name === name);
+  if (tool) checkArgs(tool, a);
   const cycle = a.cycle ? { lastStart: a.cycle.last_start, length: a.cycle.length } : null;
   if (name === 'plan_week') {
     return E.planWeek({ weekStart: a.week_start, events: a.events, cycle, pressure: a.pressure, today: a.today });
