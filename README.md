@@ -12,8 +12,7 @@
 | `mcp/server.mjs`・`mcp/README.md` | MCP（stdio）。道具は `plan_week`・`phase_of` |
 | `app/llms.txt` | AI 向けの短い説明 |
 | `test/test.mjs` | 計算・MCP・埋め込みの一致の検査（`node test/test.mjs`） |
-| `test/shot.mjs` | 画面の撮影と横はみ出しの測定（`node test/shot.mjs <出力フォルダ> <作業用プロファイル>`） |
-| `shots/` | 撮った絵 |
+| `test/shot.mjs` | 画面の撮影と横はみ出しの測定（`node test/shot.mjs <出力フォルダ> <作業用プロファイル>`。macOS の `/Applications` にある Google Chrome と、WebSocket が標準で使える Node.js〈22 以上〉を使う。出力フォルダは先に作る） |
 
 ## 使い方
 `app/index.html` をブラウザで開く。`http(s)` で開くと気圧の予報を自動で読む。`file://` では最初は見本の気圧（作り物）で動く。「実際の予報を読む」の釦で試せる。`?sample=1` を付けると常に見本。
@@ -33,7 +32,7 @@
 ## データ・記録
 - 気圧: Open-Meteo の予報 API（`models=jma_seamless`・`hourly=surface_pressure`・`timezone=Asia/Tokyo`・`forecast_days=7`・今週の月曜から見るため `past_days=6`）。鍵は要らない。出典の表示は画面の下。
 - 周期と予定の記録は、この端末のブラウザ（localStorage）だけ。外へ送らない。MCP もネットへ出ない。
-- 見本の予定・見本の周期・見本の気圧は作り物（画面にも「作り物」と出る）。
+- 見本の予定・見本の周期・見本の気圧は作り物（画面にも「作り物」と出る）。周期を記録するまでは、実際の予報を読んだ後も、周期の点は見本の周期で付く。
 
 ## 既知の限り
 - 日平均の下げ幅しか見ていない（1 日の中の急な変化は見ない）。
