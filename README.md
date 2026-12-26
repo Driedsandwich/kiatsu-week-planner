@@ -44,4 +44,4 @@
 - ヒーローズ・リーグ 2026 に出す試作です。画面は https://driedsandwich.github.io/kiatsu-week-planner/ で開けます。
 - 気圧の予報: Weather data by Open-Meteo.com（CC BY 4.0）・気象庁のモデル（jma_seamless）。
 - 目安であり、医療の判断ではありません。周期の記録はその端末のブラウザの中だけに置き、外へ送りません。
-- コードのライセンスは未定です。
+- 自分で書いたコードと文は [MIT License](LICENSE) です。`test/open_meteo_check.json` と、実行の時に取る気象のデータは Open-Meteo の物（CC BY 4.0）で、含みません。
