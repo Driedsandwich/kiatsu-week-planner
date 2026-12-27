@@ -11,7 +11,8 @@
 
 ## 道具
 - `plan_week`: `week_start`（週のどれかの日）・`events`（`title`・`dow`・`time`・`weight`＝軽い／ふつう／重い）・`cycle`（`last_start`・`length`）・`pressure`（`[{date,hpa}]`・日平均・前日の値があると下げ幅が出る）・`today`（省略可）。
-  返り値は `days`（日ごとの `score`・`points`・`phase`・`drop`）・`suggestions`（`from`・`to`・`reason`）・`tags`（札の数）・`summary`。
+  `pressure[].hpa` には正の有限な数値を渡す。それ以外の値は気圧の計算に使わない。
+  返り値は `days`（日ごとの `score`・`points`・`phase`・`drop`）・`suggestions`（`from`・`to`・`reason`）・`tags`（札の数）・`summary`。下げ幅が分からない日（`drop: null`・`scored: false`）の `score` と `level` は周期の点だけで出した参考値。その日に過ぎていない重い予定があれば `summary` に判定できない旨を添える。
 - `phase_of`: `date`・`cycle` → `phase`・`day`・`points`。
 
 ## 試し方

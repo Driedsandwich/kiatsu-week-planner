@@ -75,25 +75,40 @@
   }
 
   // ---- 気圧 ----
-  /** 1 時間ごとの値（times は "YYYY-MM-DDTHH:MM"）を日平均にする。18 時間未満の日は捨てる。 */
+  function isPressureReading(value) { return Number.isFinite(value) && value > 0; }
+
+  /** 現地時刻（YYYY-MM-DDTHH:MM）と時間ごとの値から日平均を出す。有効な時間帯が 18 未満の日は捨てる。 */
   function dailyFromHourly(times, values) {
-    var sums = {}, order = [];
+    if (!Array.isArray(times) ||
+        !(Array.isArray(values) || (ArrayBuffer.isView(values) && 'length' in values)) ||
+        times.length !== values.length) return [];
+    var byDay = new Map();
     for (var i = 0; i < times.length; i++) {
-      var v = values[i];
-      if (v === null || v === undefined || !isFinite(v)) continue;
-      var d = String(times[i]).slice(0, 10);
-      if (!sums[d]) { sums[d] = { s: 0, n: 0 }; order.push(d); }
-      sums[d].s += v; sums[d].n += 1;
+      var v = values[i], time = times[i];
+      if (!isPressureReading(v) || typeof time !== 'string') continue;
+      var match = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d$/.exec(time);
+      if (!match || isNaN(dayNum(match[1]))) continue;
+      var date = match[1], hour = match[2];
+      if (!byDay.has(date)) byDay.set(date, new Map());
+      var hours = byDay.get(date);
+      // 同じ時間帯を二度数えない。値が食い違う時間帯は使わない。
+      hours.set(hour, !hours.has(hour) || hours.get(hour) === v ? v : null);
     }
-    return order.filter(function (d) { return sums[d].n >= 18; })
-      .map(function (d) { return { date: d, hpa: Math.round(sums[d].s / sums[d].n * 10) / 10 }; });
+    var daily = [];
+    byDay.forEach(function (hours, date) {
+      var sum = 0, count = 0;
+      hours.forEach(function (value) { if (value !== null) { sum += value; count++; } });
+      var average = Math.round(sum / count * 10) / 10;
+      if (count >= 18 && isPressureReading(average)) daily.push({ date: date, hpa: average });
+    });
+    return daily;
   }
 
   /** 日ごとの「前日からの下げ幅」(hPa・下がるほど正)。前日の値が無い日は null（0 にはしない）。 */
   function dropMap(daily) {
     var by = {};
     (daily || []).forEach(function (p) {
-      if (p && !isNaN(dayNum(p.date)) && isFinite(p.hpa) && p.hpa !== null) by[p.date] = Number(p.hpa);
+      if (p && !isNaN(dayNum(p.date)) && isPressureReading(p.hpa)) by[p.date] = p.hpa;
     });
     return { by: by, drop: function (iso) {
       if (by[iso] === undefined) return null;
@@ -224,12 +239,14 @@
       });
     });
 
-    var summary = suggestions.length === 0
-      ? ['今週は、しんどさの見込みが高い日にある重い予定はありません。']
-      : suggestions.map(function (s) {
-          return '「' + s.title + '」（' + s.from.dow + '曜' + (s.time ? ' ' + s.time : '') + '）は' +
-            (s.to ? s.to.dow + '曜にずらす案があります。' : 'ずらす先の候補がありません。') + s.reason;
-        });
+    var summary = suggestions.map(function (s) {
+      return '「' + s.title + '」（' + s.from.dow + '曜' + (s.time ? ' ' + s.time : '') + '）は' +
+        (s.to ? s.to.dow + '曜にずらす案があります。' : 'ずらす先の候補がありません。') + s.reason;
+    });
+    if (days.some(function (d) { return !d.scored && !d.past && heavyCount[d.dowIndex] > 0; })) {
+      summary.push('気圧の下げ幅が分からず、ずらす案が必要か判定できない重い予定があります。');
+    }
+    if (summary.length === 0) summary.push('今週は、しんどさの見込みが高い日にある重い予定はありません。');
     return { weekStart: weekStart, cycle: cycle, days: days, suggestions: suggestions, tags: suggestions.length, summary: summary };
   }
 

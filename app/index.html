@@ -294,25 +294,40 @@ footer a{color:var(--accent)}
   }
 
   // ---- 気圧 ----
-  /** 1 時間ごとの値（times は "YYYY-MM-DDTHH:MM"）を日平均にする。18 時間未満の日は捨てる。 */
+  function isPressureReading(value) { return Number.isFinite(value) && value > 0; }
+
+  /** 現地時刻（YYYY-MM-DDTHH:MM）と時間ごとの値から日平均を出す。有効な時間帯が 18 未満の日は捨てる。 */
   function dailyFromHourly(times, values) {
-    var sums = {}, order = [];
+    if (!Array.isArray(times) ||
+        !(Array.isArray(values) || (ArrayBuffer.isView(values) && 'length' in values)) ||
+        times.length !== values.length) return [];
+    var byDay = new Map();
     for (var i = 0; i < times.length; i++) {
-      var v = values[i];
-      if (v === null || v === undefined || !isFinite(v)) continue;
-      var d = String(times[i]).slice(0, 10);
-      if (!sums[d]) { sums[d] = { s: 0, n: 0 }; order.push(d); }
-      sums[d].s += v; sums[d].n += 1;
+      var v = values[i], time = times[i];
+      if (!isPressureReading(v) || typeof time !== 'string') continue;
+      var match = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d$/.exec(time);
+      if (!match || isNaN(dayNum(match[1]))) continue;
+      var date = match[1], hour = match[2];
+      if (!byDay.has(date)) byDay.set(date, new Map());
+      var hours = byDay.get(date);
+      // 同じ時間帯を二度数えない。値が食い違う時間帯は使わない。
+      hours.set(hour, !hours.has(hour) || hours.get(hour) === v ? v : null);
     }
-    return order.filter(function (d) { return sums[d].n >= 18; })
-      .map(function (d) { return { date: d, hpa: Math.round(sums[d].s / sums[d].n * 10) / 10 }; });
+    var daily = [];
+    byDay.forEach(function (hours, date) {
+      var sum = 0, count = 0;
+      hours.forEach(function (value) { if (value !== null) { sum += value; count++; } });
+      var average = Math.round(sum / count * 10) / 10;
+      if (count >= 18 && isPressureReading(average)) daily.push({ date: date, hpa: average });
+    });
+    return daily;
   }
 
   /** 日ごとの「前日からの下げ幅」(hPa・下がるほど正)。前日の値が無い日は null（0 にはしない）。 */
   function dropMap(daily) {
     var by = {};
     (daily || []).forEach(function (p) {
-      if (p && !isNaN(dayNum(p.date)) && isFinite(p.hpa) && p.hpa !== null) by[p.date] = Number(p.hpa);
+      if (p && !isNaN(dayNum(p.date)) && isPressureReading(p.hpa)) by[p.date] = p.hpa;
     });
     return { by: by, drop: function (iso) {
       if (by[iso] === undefined) return null;
@@ -443,12 +458,14 @@ footer a{color:var(--accent)}
       });
     });
 
-    var summary = suggestions.length === 0
-      ? ['今週は、しんどさの見込みが高い日にある重い予定はありません。']
-      : suggestions.map(function (s) {
-          return '「' + s.title + '」（' + s.from.dow + '曜' + (s.time ? ' ' + s.time : '') + '）は' +
-            (s.to ? s.to.dow + '曜にずらす案があります。' : 'ずらす先の候補がありません。') + s.reason;
-        });
+    var summary = suggestions.map(function (s) {
+      return '「' + s.title + '」（' + s.from.dow + '曜' + (s.time ? ' ' + s.time : '') + '）は' +
+        (s.to ? s.to.dow + '曜にずらす案があります。' : 'ずらす先の候補がありません。') + s.reason;
+    });
+    if (days.some(function (d) { return !d.scored && !d.past && heavyCount[d.dowIndex] > 0; })) {
+      summary.push('気圧の下げ幅が分からず、ずらす案が必要か判定できない重い予定があります。');
+    }
+    if (summary.length === 0) summary.push('今週は、しんどさの見込みが高い日にある重い予定はありません。');
     return { weekStart: weekStart, cycle: cycle, days: days, suggestions: suggestions, tags: suggestions.length, summary: summary };
   }
 
@@ -534,13 +551,17 @@ footer a{color:var(--accent)}
   })();
   function readJSON(k) { try { var s = store.get(k); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
 
-  function localToday() {
-    var d = new Date();
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  var tokyoDate = new Intl.DateTimeFormat('en', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit'
+  });
+  function todayInTokyo() {
+    var parts = {};
+    tokyoDate.formatToParts(new Date()).forEach(function (part) { parts[part.type] = part.value; });
+    return parts.year + '-' + parts.month + '-' + parts.day;
   }
   var params = new URLSearchParams(location.search);
   var forceSample = params.get('sample') === '1';
-  var TODAY = localToday();
+  var TODAY = todayInTokyo();
   var THIS_MONDAY = E.mondayOf(TODAY);
 
   var state = {
@@ -565,18 +586,51 @@ footer a{color:var(--accent)}
       '&hourly=surface_pressure&models=jma_seamless&timezone=Asia%2FTokyo&forecast_days=7&past_days=6';
   }
   function loadReal() {
+    if (forceSample) return;
+    var requestDay = todayInTokyo();
+    updateDate(requestDay);
+    var firstDay = E.addDays(requestDay, -6), lastDay = E.addDays(requestDay, 6);
     var id = ++state.reqId, ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 10000);
-    state.loading = true; state.failed = false; renderStatus();
-    fetch(apiUrl(CITIES[state.city]), { signal: ctl.signal })
+    state.real = null; state.loading = true; state.failed = false; renderAll();
+    fetch(apiUrl(CITIES[state.city]), { signal: ctl.signal, cache: 'no-store' })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (j) {
-        if (id !== state.reqId) return;
+        if (id !== state.reqId) return null;
+        if (j.timezone !== 'Asia/Tokyo' || j.utc_offset_seconds !== 32400) throw new Error('timezone');
         var daily = E.dailyFromHourly(j.hourly.time, j.hourly.surface_pressure);
-        if (daily.length < 2) throw new Error('empty');
-        state.real = daily; state.mode = 'real';
+        if (daily.length < 2 || daily.some(function (d) { return d.date < firstDay || d.date > lastDay; }) ||
+            !daily.some(function (d) { return d.date >= requestDay; })) throw new Error('coverage');
+        return daily;
       })
-      .catch(function () { if (id !== state.reqId) return; state.mode = 'sample'; state.real = null; state.failed = true; })
-      .then(function () { clearTimeout(t); if (id === state.reqId) { state.loading = false; renderAll(); } });
+      .catch(function () { return null; })
+      .then(function (daily) {
+        clearTimeout(t);
+        if (id !== state.reqId) return;
+        if (requestDay !== todayInTokyo()) { watchDate(); return; }
+        state.real = daily;
+        state.mode = daily ? 'real' : 'sample';
+        state.failed = !daily; state.loading = false; renderAll();
+      });
+  }
+
+  var dateTimer;
+  function updateDate(date) {
+    if (date === TODAY) return false;
+    var monday = E.mondayOf(date);
+    if (state.weekStart === THIS_MONDAY) state.weekStart = monday;
+    TODAY = date;
+    THIS_MONDAY = monday;
+    return true;
+  }
+  function watchDate() {
+    var date = todayInTokyo();
+    if (updateDate(date)) {
+      if (state.mode === 'real' || state.loading) loadReal();
+      else renderAll();
+    }
+    clearTimeout(dateTimer);
+    var midnight = Date.parse(E.addDays(date, 1) + 'T00:00:00+09:00');
+    dateTimer = setTimeout(watchDate, Math.max(0, midnight - Date.now()));
   }
 
   function pressureForWeek() {
@@ -604,10 +658,10 @@ footer a{color:var(--accent)}
     var chip = $('#srcChip'), btn = $('#loadReal');
     var city = CITIES[state.city].name;
     chip.className = 'chip';
-    if (state.loading) chip.textContent = city + ' の予報を読んでいます…';
+    if (state.loading) chip.textContent = city + ' の予報を読んでいます…' + (state.mode === 'sample' ? '（表示中は見本の気圧）' : '');
     else if (state.mode === 'real') chip.textContent = 'Open-Meteo の予報（' + city + '）';
     else { chip.classList.add('fake'); chip.textContent = state.failed ? '予報を読めなかったので、見本の気圧（作り物）で表示' : '見本の気圧（作り物）で表示'; }
-    btn.hidden = state.mode === 'real' || state.loading;
+    btn.hidden = forceSample || state.mode === 'real' || state.loading;
     btn.textContent = state.failed ? 'もう一度読む' : '実際の予報を読む';
     $('#gutSample').hidden = state.mode === 'real';
     $('#gutCycle').hidden = !!state.cycle;
@@ -631,7 +685,8 @@ footer a{color:var(--accent)}
     var summary = '気圧（hPa）: ' + plan.days.map(function (d) { return d.dow + ' ' + (d.hpa === null ? 'なし' : d.hpa); }).join('、');
     host.setAttribute('aria-label', summary);
     if (!vals.length) {
-      svg.append(s('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#7D6C88', 'font-size': 13 }, 'この週の予報はまだありません（予報は今日から 7 日先までです）'));
+      svg.append(s('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#7D6C88', 'font-size': 13 },
+        state.loading ? '予報を読んでいます…' : 'この週の予報はまだありません（予報は今日を含む 7 日間です）'));
       host.append(svg); return;
     }
     var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
@@ -685,7 +740,7 @@ footer a{color:var(--accent)}
     host.textContent = '';
     plan.days.forEach(function (d) {
       var col = h('div', { class: 'day' + (d.score >= E.HIGH_THRESHOLD ? ' high' : '') + (d.past ? ' past' : '') });
-      var meterTxt = d.scored ? d.level + '（' + d.score + '点）' : '気圧なし';
+      var meterTxt = d.scored ? d.level + '（' + d.score + '点）' : (d.hpa === null ? '気圧なし' : '気圧差不明');
       var dh = h('div', { class: 'dh' },
         h('div', { class: 'dow' }, d.dow),
         h('div', { class: 'date' }, Number(d.date.slice(5, 7)) + '/' + Number(d.date.slice(8)), d.date === TODAY ? h('span', { class: 'today' }, '今日') : null),
@@ -723,17 +778,16 @@ footer a{color:var(--accent)}
   function renderReco() {
     var box = $('#recoText');
     box.textContent = '';
-    if (!plan.suggestions.length) box.append(h('p', {}, plan.summary[0]));
-    plan.suggestions.forEach(function (sg) {
-      box.append(h('p', {}, '「' + sg.title + '」（' + sg.from.dow + '曜 ' + sg.time + '）は、' + (sg.to ? sg.to.dow + '曜に' : '別の日に') + 'ずらす案があります。' + sg.reason));
-    });
+    plan.summary.forEach(function (text) { box.append(h('p', {}, text)); });
     $('#goAdjust').hidden = !plan.suggestions.length;
     var ban = $('#banner');
     ban.hidden = state.bannerClosed;
     var days = plan.suggestions.map(function (x) { return x.from.dow; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
+    var hasDestination = plan.suggestions.some(function (x) { return x.to; });
     $('#bannerText').textContent = days.length
-      ? days.join('・') + '曜はしんどさの見込みが高めです。重い予定は別日にずらす案があります。'
-      : '今週は、ずらす案が出る重い予定はありません。';
+      ? days.join('・') + '曜はしんどさの見込みが高めです。' +
+        (hasDestination ? '重い予定は別日にずらす案があります。' : '重い予定の移し先は見つかりませんでした。')
+      : plan.summary[0];
   }
   function renderAll() {
     compute(); renderWeekLabel(); renderStatus(); renderChart(); renderDays(); renderBand(); renderReco();
@@ -757,7 +811,8 @@ footer a{color:var(--accent)}
   citySel.value = String(state.city);
   citySel.addEventListener('change', function () {
     state.city = parseInt(citySel.value, 10); store.set(KEY.city, String(state.city));
-    if (state.mode === 'real' || (!forceSample && location.protocol !== 'file:')) loadReal(); else renderAll();
+    if (state.loading || state.mode === 'real' || (!forceSample && location.protocol !== 'file:')) loadReal();
+    else renderAll();
   });
   var dowSel = $('#eDow');
   DOW.forEach(function (d, i) { dowSel.append(h('option', { value: d }, d + '曜')); });
@@ -782,8 +837,10 @@ footer a{color:var(--accent)}
 
   var rz; window.addEventListener('resize', function () { cancelAnimationFrame(rz); rz = requestAnimationFrame(renderChart); });
 
-  renderAll();
   if (!forceSample && location.protocol !== 'file:') loadReal();
+  else renderAll();
+  watchDate();
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) watchDate(); });
 })();
 </script>
 </body>

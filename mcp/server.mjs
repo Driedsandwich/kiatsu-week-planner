@@ -127,4 +127,4 @@ rl.on('line', (line) => {
   try { msg = JSON.parse(line); } catch { return fail(null, -32700, 'Parse error'); }
   try { handle(msg); } catch (e) { console.error(e); if (msg && msg.id !== undefined) fail(msg.id, -32603, 'Internal error'); }
 });
-rl.on('close', () => process.exit(0));
+// 入力が閉じても、標準出力に残った返答を書き終えてから Node が終了する。
