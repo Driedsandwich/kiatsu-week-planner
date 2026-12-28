@@ -18,7 +18,7 @@ function forecast(dates, timezone = 'Asia/Tokyo') {
   };
 }
 
-function openPage(at, responses) {
+function openPage(at, responses, { protocol = 'https:', search = '' } = {}) {
   let now = Date.parse(at);
   class Clock extends Date {
     constructor(value = now) { super(value); }
@@ -32,15 +32,27 @@ function openPage(at, responses) {
   let nextTimer = 0;
   function element() {
     const handlers = new Map();
+    let text = '';
     return {
-      nodeType: 1, textContent: '', value: '', hidden: false, classList: { add() {} },
-      append() {}, setAttribute() {},
+      nodeType: 1, value: '', hidden: false, className: '', classList: { add() {} },
+      children: [], attributes: {}, parentNode: null,
+      get textContent() { return text + this.children.map((child) => child.textContent).join(''); },
+      set textContent(value) { text = value; this.children = []; },
+      append(...children) {
+        children.forEach((child) => { child.parentNode = this; });
+        this.children.push(...children);
+      },
+      remove() {
+        this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
+      },
+      setAttribute(name, value) { this.attributes[name] = value; },
       addEventListener(name, callback) { handlers.set(name, callback); },
       click() { handlers.get('click')?.(); }
     };
   }
   const document = {
-    createElement: element, createElementNS: element, createTextNode: element,
+    createElement: element, createElementNS: element,
+    createTextNode(text) { const node = element(); node.textContent = text; return node; },
     querySelector(selector) {
       if (!elements.has(selector)) elements.set(selector, element());
       return elements.get(selector);
@@ -49,7 +61,7 @@ function openPage(at, responses) {
   };
   const context = createContext({
     Date: Clock, document, URLSearchParams, AbortController,
-    location: { protocol: 'https:', search: '' },
+    location: { protocol, search },
     localStorage: {
       setItem: (key, value) => storage.set(key, value),
       getItem: (key) => storage.get(key) ?? null,
@@ -73,6 +85,10 @@ function openPage(at, responses) {
   for (const script of scripts) runInContext(script, context);
   return {
     requests, get: document.querySelector,
+    inDays(className) {
+      const descendants = (node) => node.children.flatMap((child) => [child, ...descendants(child)]);
+      return descendants(document.querySelector('#days')).filter((node) => node.className === className);
+    },
     resume(at) { now = Date.parse(at); pageEvents.get('visibilitychange')?.(); },
     advance(at) {
       now = Date.parse(at);
@@ -167,4 +183,61 @@ test('日付が変わる前の遅い返答で、新しい日の予報を上書�
   await flush();
   assert.match(page.get('#weekLabel').textContent, /^11月9日/);
   assert.match(page.get('#srcChip').textContent, /Open-Meteo/);
+});
+
+
+test('選んだ週が今週になっても、次の月曜に勝手に別の週へ移らない', () => {
+  const page = openPage('2026-11-08T14:55:00Z', [], { protocol: 'file:', search: '?sample=1' });
+  page.get('#next').click();
+  assert.match(page.get('#weekLabel').textContent, /^11月9日/);
+  page.resume('2026-11-08T15:05:00Z');
+  assert.match(page.get('#weekLabel').textContent, /^11月9日/);
+  page.resume('2026-11-15T15:05:00Z');
+  assert.match(page.get('#weekLabel').textContent, /^11月9日/);
+  page.get('#thisWeek').click();
+  page.resume('2026-11-22T15:05:00Z');
+  assert.match(page.get('#weekLabel').textContent, /^11月23日/);
+});
+
+test('選んだ週の見本の周期とずらす案は、東京で月曜になっても同じ', () => {
+  const page = openPage('2026-11-08T14:55:00Z', [], { protocol: 'file:', search: '?sample=1' });
+  page.get('#next').click();
+  const week = page.get('#weekLabel').textContent;
+  const band = page.get('#band').textContent;
+  const recommendation = page.get('#recoText').textContent;
+  assert.match(recommendation, /曜にずらす案/);
+  page.advance('2026-11-08T15:00:00Z');
+  assert.equal(page.get('#weekLabel').textContent, week);
+  assert.equal(page.get('#band').textContent, band);
+  assert.equal(page.get('#recoText').textContent, recommendation);
+});
+
+test('見本から実際の予報を読み始めても、表示中のずらす案を閉じない', () => {
+  const page = openPage('2026-11-09T01:00:00Z', [Promise.resolve(forecast(['2026-11-08', '2026-11-09']))],
+    { protocol: 'file:' });
+  page.inDays('shift')[0].click();
+  assert.equal(page.inDays('shift')[0].attributes['aria-expanded'], 'true');
+  page.get('#loadReal').click();
+  assert.equal(page.requests.length, 1);
+  assert.equal(page.inDays('shift')[0].attributes['aria-expanded'], 'true');
+});
+
+test('見本の同じ週で日付が変わっても、ずらす案を開いたまま今日の印が移る', () => {
+  const page = openPage('2026-11-09T14:59:59Z', [], { protocol: 'file:', search: '?sample=1' });
+  page.inDays('shift')[0].click();
+  assert.equal(page.inDays('today')[0].parentNode.textContent, '11/9今日');
+  page.advance('2026-11-09T15:00:00Z');
+  assert.equal(page.inDays('shift')[0].attributes['aria-expanded'], 'true');
+  assert.equal(page.inDays('today')[0].parentNode.textContent, '11/10今日');
+});
+
+test('今日以降の気圧が欠けても、今日まで届いた予報の過去の値を表示する', async () => {
+  const body = forecast(['2026-11-07', '2026-11-08', '2026-11-09', '2026-11-10']);
+  body.hourly.surface_pressure.fill(null, 48);
+  const page = openPage('2026-11-09T01:00:00Z', [body]);
+  await flush();
+  assert.match(page.get('#srcChip').textContent, /Open-Meteo/);
+  assert.match(page.get('#chart').attributes['aria-label'], /月 なし/);
+  page.get('#prev').click();
+  assert.match(page.get('#chart').attributes['aria-label'], /土 1008、日 1008/);
 });

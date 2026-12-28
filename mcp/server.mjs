@@ -40,7 +40,7 @@ const TOOLS = [
         cycle: cycleSchema,
         pressure: {
           type: 'array',
-          description: '日ごとの気圧の平均（hPa）。前日の値があると前日からの下げ幅が出る',
+          description: '日ごとの気圧の平均（hPa）。正の有限な数値だけを使い、前日と当日の値があると下げ幅が出る',
           items: { type: 'object', properties: { date: { type: 'string' }, hpa: { type: 'number' } }, required: ['date', 'hpa'] }
         },
         today: { type: 'string', description: '省略可。指定すると、過ぎた日は行き先にしない' }
