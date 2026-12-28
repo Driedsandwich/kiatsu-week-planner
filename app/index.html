@@ -565,7 +565,7 @@ footer a{color:var(--accent)}
   var THIS_MONDAY = E.mondayOf(TODAY);
 
   var state = {
-    weekStart: THIS_MONDAY,
+    weekStart: THIS_MONDAY, followThisWeek: true, sampleMonday: THIS_MONDAY,
     city: Math.max(0, Math.min(CITIES.length - 1, parseInt(store.get(KEY.city) || '5', 10) || 0)),
     events: null, cycle: null,
     mode: 'sample',   // 'sample' | 'real'
@@ -591,15 +591,19 @@ footer a{color:var(--accent)}
     updateDate(requestDay);
     var firstDay = E.addDays(requestDay, -6), lastDay = E.addDays(requestDay, 6);
     var id = ++state.reqId, ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 10000);
-    state.real = null; state.loading = true; state.failed = false; renderAll();
+    state.real = null; state.loading = true; state.failed = false;
+    if (state.mode === 'real' || !plan || plan.weekStart !== state.weekStart) renderAll();
+    else { renderStatus(); renderToday(); }
     fetch(apiUrl(CITIES[state.city]), { signal: ctl.signal, cache: 'no-store' })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (j) {
         if (id !== state.reqId) return null;
         if (j.timezone !== 'Asia/Tokyo' || j.utc_offset_seconds !== 32400) throw new Error('timezone');
         var daily = E.dailyFromHourly(j.hourly.time, j.hourly.surface_pressure);
+        // 今日の時刻まで届いていれば、気圧が欠けても過去の値を使う。
         if (daily.length < 2 || daily.some(function (d) { return d.date < firstDay || d.date > lastDay; }) ||
-            !daily.some(function (d) { return d.date >= requestDay; })) throw new Error('coverage');
+            (!daily.some(function (d) { return d.date >= requestDay; }) &&
+              j.hourly.time.indexOf(requestDay + 'T00:00') === -1)) throw new Error('coverage');
         return daily;
       })
       .catch(function () { return null; })
@@ -617,7 +621,10 @@ footer a{color:var(--accent)}
   function updateDate(date) {
     if (date === TODAY) return false;
     var monday = E.mondayOf(date);
-    if (state.weekStart === THIS_MONDAY) state.weekStart = monday;
+    if (state.followThisWeek) {
+      state.weekStart = monday;
+      state.sampleMonday = monday;
+    }
     TODAY = date;
     THIS_MONDAY = monday;
     return true;
@@ -626,7 +633,8 @@ footer a{color:var(--accent)}
     var date = todayInTokyo();
     if (updateDate(date)) {
       if (state.mode === 'real' || state.loading) loadReal();
-      else renderAll();
+      else if (plan.weekStart !== state.weekStart) renderAll();
+      else renderToday();
     }
     clearTimeout(dateTimer);
     var midnight = Date.parse(E.addDays(date, 1) + 'T00:00:00+09:00');
@@ -637,7 +645,7 @@ footer a{color:var(--accent)}
     return state.mode === 'real' ? state.real : E.samplePressure(state.weekStart);
   }
   function effectiveCycle() {
-    return state.cycle || E.sampleCycle(THIS_MONDAY);
+    return state.cycle || E.sampleCycle(state.sampleMonday);
   }
 
   var plan = null;
@@ -735,15 +743,30 @@ footer a{color:var(--accent)}
     }
     return box;
   }
+  var dayLabels = {}, todayBadge = null;
+  function renderToday() {
+    var label = dayLabels[TODAY];
+    if (todayBadge && todayBadge.parentNode === label) return;
+    if (todayBadge) todayBadge.remove();
+    todayBadge = label ? h('span', { class: 'today' }) : null;
+    if (todayBadge) {
+      todayBadge.textContent = '今日';
+      label.append(todayBadge);
+    }
+  }
   function renderDays() {
     var host = $('#days');
     host.textContent = '';
+    dayLabels = {}; todayBadge = null;
     plan.days.forEach(function (d) {
       var col = h('div', { class: 'day' + (d.score >= E.HIGH_THRESHOLD ? ' high' : '') + (d.past ? ' past' : '') });
       var meterTxt = d.scored ? d.level + '（' + d.score + '点）' : (d.hpa === null ? '気圧なし' : '気圧差不明');
+      var label = h('div', { class: 'date' });
+      label.textContent = Number(d.date.slice(5, 7)) + '/' + Number(d.date.slice(8));
+      dayLabels[d.date] = label;
       var dh = h('div', { class: 'dh' },
         h('div', { class: 'dow' }, d.dow),
-        h('div', { class: 'date' }, Number(d.date.slice(5, 7)) + '/' + Number(d.date.slice(8)), d.date === TODAY ? h('span', { class: 'today' }, '今日') : null),
+        label,
         h('span', { class: 'meter' + (d.score >= E.HIGH_THRESHOLD ? ' high' : d.score >= 1 ? ' mid' : '') }, meterTxt));
       var dm = h('div', { class: 'dm' },
         h('span', {}, d.hpa === null ? '気圧 なし' : '気圧 ' + Math.round(d.hpa) + ' hPa' + (d.drop !== null && d.drop >= 2 ? '（▼' + (Math.round(d.drop * 10) / 10) + '）' : '')),
@@ -757,6 +780,7 @@ footer a{color:var(--accent)}
       col.append(dh, dm, evs);
       host.append(col);
     });
+    renderToday();
   }
   var SHORT = { menstrual: '月経', follicular: '卵胞期', ovulation: '排卵', luteal: '黄体期' };
   function renderBand() {
@@ -796,10 +820,16 @@ footer a{color:var(--accent)}
   }
 
   // ---- 入力 ----
-  function shiftWeek(n) { state.weekStart = E.addDays(state.weekStart, 7 * n); state.bannerClosed = false; renderAll(); }
+  function showWeek(weekStart) {
+    state.weekStart = weekStart;
+    state.followThisWeek = weekStart === THIS_MONDAY;
+    if (state.followThisWeek) state.sampleMonday = THIS_MONDAY;
+    state.bannerClosed = false; renderAll();
+  }
+  function shiftWeek(n) { showWeek(E.addDays(state.weekStart, 7 * n)); }
   $('#prev').addEventListener('click', function () { shiftWeek(-1); });
   $('#next').addEventListener('click', function () { shiftWeek(1); });
-  $('#thisWeek').addEventListener('click', function () { state.weekStart = THIS_MONDAY; state.bannerClosed = false; renderAll(); });
+  $('#thisWeek').addEventListener('click', function () { showWeek(THIS_MONDAY); });
   $('#bannerClose').addEventListener('click', function () { state.bannerClosed = true; $('#banner').hidden = true; });
   $('#loadReal').addEventListener('click', loadReal);
   $('#goAdjust').addEventListener('click', function () {

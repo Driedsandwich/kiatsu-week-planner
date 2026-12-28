@@ -29,7 +29,7 @@ function openPage(protocol, search = '') {
     return {
       nodeType: 1, textContent: '', value: '', hidden: false, classList: { add() {} },
       attributes: {}, handlers: {},
-      append() {},
+      append(...children) { children.forEach((child) => { child.parentNode = this; }); },
       setAttribute(key, value) { this.attributes[key] = value; },
       addEventListener(name, callback) { this.handlers[name] = callback; }
     };
